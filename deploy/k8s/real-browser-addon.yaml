@@ -1,0 +1,95 @@
+# 当前 NodePort Demo 的真实浏览器增量资源。
+# 使用已修复 Crashpad 可写运行时目录的可回溯版本，禁止回退到旧版本镜像。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: browser-profile
+  namespace: tms-demo
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: { storage: 2Gi }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tms-browser
+  namespace: tms-demo
+spec:
+  strategy:
+    type: Recreate
+  replicas: 1
+  selector: { matchLabels: { app: tms-browser } }
+  template:
+    metadata: { labels: { app: tms-browser } }
+    spec:
+      containers:
+        - name: browser
+          image: swr.cn-north-9.myhuaweicloud.com/wlyd-test/tms-browser:20260818-browser-crashpad-runtime-v1
+          imagePullPolicy: Always
+          env:
+            - { name: START_URL, value: "about:blank" }
+            - { name: PROFILE_DIR, value: "/browser-profile" }
+            - { name: BROWSER_RUNTIME_HOME, value: "/tmp/browser-runtime" }
+          ports:
+            - { name: novnc, containerPort: 6080 }
+            - { name: clipboard, containerPort: 6081 }
+            - { name: cdp, containerPort: 9222 }
+          volumeMounts:
+            - { name: profile, mountPath: /browser-profile }
+            - { name: tmp, mountPath: /tmp }
+          readinessProbe:
+            exec:
+              command: ["bash", "-c", "</dev/tcp/127.0.0.1/5900 && python3 -c 'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:9222/json/version\", timeout=2); urllib.request.urlopen(\"http://127.0.0.1:6081/health\", timeout=2)'"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { cpu: "1", memory: 2Gi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+      volumes:
+        - name: profile
+          persistentVolumeClaim: { claimName: browser-profile }
+        - name: tmp
+          emptyDir: { sizeLimit: 1Gi }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tms-browser
+  namespace: tms-demo
+spec:
+  selector: { app: tms-browser }
+  ports:
+    - { name: novnc, port: 6080, targetPort: novnc }
+    - { name: clipboard, port: 6081, targetPort: clipboard }
+    - { name: cdp, port: 9222, targetPort: cdp }
+---
+# noVNC 与剪贴板写入端点只能由前端代理访问，CDP 只能由 API 访问。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tms-browser-ingress
+  namespace: tms-demo
+spec:
+  podSelector:
+    matchLabels: { app: tms-browser }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app: tms-demo-web } }
+      ports:
+        - { protocol: TCP, port: 6080 }
+        - { protocol: TCP, port: 6081 }
+    - from:
+        - podSelector: { matchLabels: { app: tms-demo-api } }
+      ports:
+        - { protocol: TCP, port: 9222 }

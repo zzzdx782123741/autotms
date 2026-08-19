@@ -1,0 +1,58 @@
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: tms_demo
+      MYSQL_USER: tms_demo
+      MYSQL_PASSWORD: tms_demo
+      MYSQL_ROOT_PASSWORD: local-root-only
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-plocal-root-only"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  tms-demo-api:
+    build: ./backend
+    environment:
+      DB_URL: jdbc:mysql://mysql:3306/tms_demo?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai
+      DB_USERNAME: tms_demo
+      DB_PASSWORD: tms_demo
+      BROWSER_RUNTIME: shared
+      TMS_DEMO_BROWSER_SHARED_CDP_URL: http://tms-browser:9222
+      TMS_DEMO_BROWSER_SHARED_REMOTE_URL: /browser/vnc.html?autoconnect=true&resize=scale&path=browser/websockify
+      DEMO_USERNAME: demo
+      DEMO_PASSWORD: demo123
+    depends_on:
+      mysql:
+        condition: service_healthy
+      tms-browser:
+        condition: service_healthy
+
+  tms-browser:
+    build: ./deploy/browser
+    # Chromium 之外的基础进程异常时，入口脚本会退出；由 Compose 重建完整运行时。
+    restart: unless-stopped
+    environment:
+      START_URL: about:blank
+      PROFILE_DIR: /browser-profile
+    volumes:
+      - browser-profile:/browser-profile
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/5900' && python3 -c 'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:9222/json/version\", timeout=2); urllib.request.urlopen(\"http://127.0.0.1:6081/health\", timeout=2)'"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "8088:80"
+    depends_on:
+      - tms-demo-api
+
+volumes:
+  mysql-data:
+  browser-profile:

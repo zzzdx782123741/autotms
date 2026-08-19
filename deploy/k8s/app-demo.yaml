@@ -1,0 +1,141 @@
+# 部署前必须替换镜像、域名、TLS Secret 和示例密码。
+apiVersion: v1
+kind: Secret
+metadata:
+  name: tms-demo-secrets
+  namespace: tms-browser
+type: Opaque
+stringData:
+  mysql-password: replace-me
+  mysql-root-password: replace-root
+  demo-password: replace-demo
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mysql-data
+  namespace: tms-browser
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: { storage: 10Gi }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mysql
+  namespace: tms-browser
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: mysql } }
+  template:
+    metadata: { labels: { app: mysql } }
+    spec:
+      containers:
+        - name: mysql
+          image: mysql:8.4
+          env:
+            - { name: MYSQL_DATABASE, value: tms_demo }
+            - { name: MYSQL_USER, value: tms_demo }
+            - name: MYSQL_PASSWORD
+              valueFrom: { secretKeyRef: { name: tms-demo-secrets, key: mysql-password } }
+            - name: MYSQL_ROOT_PASSWORD
+              valueFrom: { secretKeyRef: { name: tms-demo-secrets, key: mysql-root-password } }
+          ports: [{ name: mysql, containerPort: 3306 }]
+          volumeMounts: [{ name: data, mountPath: /var/lib/mysql }]
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { cpu: "1", memory: 1Gi }
+      volumes: [{ name: data, persistentVolumeClaim: { claimName: mysql-data } }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: mysql, namespace: tms-browser }
+spec:
+  selector: { app: mysql }
+  ports: [{ name: mysql, port: 3306, targetPort: mysql }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tms-demo-api
+  namespace: tms-browser
+spec:
+  # MVP 明确保持单实例；正式多副本前需持久化浏览器会话并实现分布式互斥。
+  replicas: 1
+  selector: { matchLabels: { app: tms-demo-api } }
+  template:
+    metadata: { labels: { app: tms-demo-api } }
+    spec:
+      serviceAccountName: tms-demo-api
+      containers:
+        - name: api
+          image: example.invalid/tms-demo-backend:demo
+          env:
+            - { name: DB_URL, value: "jdbc:mysql://mysql:3306/tms_demo?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai" }
+            - { name: DB_USERNAME, value: tms_demo }
+            - name: DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: tms-demo-secrets, key: mysql-password } }
+            - { name: DEMO_USERNAME, value: demo }
+            - name: DEMO_PASSWORD
+              valueFrom: { secretKeyRef: { name: tms-demo-secrets, key: demo-password } }
+            - { name: BROWSER_RUNTIME, value: kubernetes }
+            - { name: TMS_DEMO_BROWSER_NAMESPACE, value: tms-browser }
+            - { name: TMS_DEMO_BROWSER_IMAGE, value: example.invalid/tms-browser:demo }
+            - { name: TMS_DEMO_BROWSER_PUBLIC_BASE_DOMAIN, value: browser.example.com }
+          ports: [{ name: http, containerPort: 8080 }]
+          readinessProbe:
+            httpGet: { path: /actuator/health, port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { cpu: "1", memory: 1Gi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: tms-demo-api, namespace: tms-browser }
+spec:
+  selector: { app: tms-demo-api }
+  ports: [{ name: http, port: 8080, targetPort: http }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: tms-demo-web, namespace: tms-browser }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: tms-demo-web } }
+  template:
+    metadata: { labels: { app: tms-demo-web } }
+    spec:
+      containers:
+        - name: web
+          image: example.invalid/tms-demo-frontend:demo
+          ports: [{ name: http, containerPort: 80 }]
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 250m, memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: tms-demo-web, namespace: tms-browser }
+spec:
+  selector: { app: tms-demo-web }
+  ports: [{ name: http, port: 80, targetPort: http }]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: tms-demo-web
+  namespace: tms-browser
+spec:
+  tls:
+    - hosts: [tms-demo.example.com]
+      secretName: tms-demo-tls
+  rules:
+    - host: tms-demo.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: tms-demo-web, port: { number: 80 } } }

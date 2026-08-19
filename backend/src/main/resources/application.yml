@@ -1,0 +1,30 @@
+server:
+  port: ${SERVER_PORT:8080}
+
+spring:
+  application:
+    name: tms-demo
+  datasource:
+    url: ${DB_URL:jdbc:mysql://localhost:3306/tms_demo?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai}
+    username: ${DB_USERNAME:tms_demo}
+    password: ${DB_PASSWORD:tms_demo}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+tms-demo:
+  browser-runtime: ${BROWSER_RUNTIME:demo}
+  allow-http-test-url: ${ALLOW_HTTP_TEST_URL:false}
+  keep-alive-minutes: ${KEEP_ALIVE_MINUTES:30}
+  demo-user:
+    username: ${DEMO_USERNAME:demo}
+    password: ${DEMO_PASSWORD:demo123}

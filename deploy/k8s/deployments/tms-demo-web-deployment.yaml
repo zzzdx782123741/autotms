@@ -1,0 +1,46 @@
+# 运维交付文件：仅更新 Web Deployment，不创建 Service 或 NodePort。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tms-demo-web
+  namespace: tms-demo
+spec:
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # 单副本发布时先拉起新 Pod，避免主动造成 Web 不可用。
+      maxUnavailable: 0
+      maxSurge: 1
+  replicas: 1
+  selector:
+    matchLabels:
+      app: tms-demo-web
+  template:
+    metadata:
+      labels:
+        app: tms-demo-web
+    spec:
+      restartPolicy: Always
+      imagePullSecrets:
+        - name: swr-pull
+      containers:
+        - name: web
+          # 稳定标签由本地构建覆盖；Always 确保 rollout restart 后重新解析标签。
+          image: swr.cn-north-9.myhuaweicloud.com/wlyd-test/tms-demo-frontend:auto-collection-mvp
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 80
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi

@@ -1,0 +1,219 @@
+# TMS 自动运单归集 MVP：现有 tms-demo 环境增量发布清单。
+#
+# 前置条件：
+# 1. Namespace 中已经存在 mysql Service、mysql-data PVC 和 tms-demo-secrets Secret。
+# 2. 运维已创建 swr-pull 镜像拉取 Secret；本文件不会保存仓库密码。
+# 3. Web 继续通过 NodePort 30888 对外提供服务。
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tms-demo
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: browser-profile
+  namespace: tms-demo
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tms-browser
+  namespace: tms-demo
+spec:
+  # 共享 Profile PVC 只能由一个浏览器实例使用，升级时禁止新旧 Pod 重叠。
+  strategy:
+    type: Recreate
+  replicas: 1
+  selector:
+    matchLabels: { app: tms-browser }
+  template:
+    metadata:
+      labels: { app: tms-browser }
+    spec:
+      imagePullSecrets:
+        - name: swr-pull
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: browser
+          # Crashpad 运行时目录修复后的可回溯版本；避免旧镜像在只读根文件系统中启动失败。
+          image: swr.cn-north-9.myhuaweicloud.com/wlyd-test/tms-browser:20260818-browser-crashpad-runtime-v1
+          imagePullPolicy: Always
+          env:
+            - { name: START_URL, value: "about:blank" }
+            - { name: PROFILE_DIR, value: "/browser-profile" }
+            - { name: BROWSER_RUNTIME_HOME, value: "/tmp/browser-runtime" }
+            - { name: TZ, value: "Asia/Shanghai" }
+          ports:
+            - { name: novnc, containerPort: 6080 }
+            - { name: clipboard, containerPort: 6081 }
+            - { name: cdp, containerPort: 9222 }
+          volumeMounts:
+            - { name: profile, mountPath: /browser-profile }
+            - { name: tmp, mountPath: /tmp }
+          readinessProbe:
+            exec:
+              command: ["bash", "-c", "</dev/tcp/127.0.0.1/5900 && python3 -c 'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:9222/json/version\", timeout=2); urllib.request.urlopen(\"http://127.0.0.1:6081/health\", timeout=2)'"]
+            initialDelaySeconds: 8
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 12
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { cpu: "1", memory: 2Gi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+      volumes:
+        - name: profile
+          persistentVolumeClaim: { claimName: browser-profile }
+        - name: tmp
+          emptyDir: { sizeLimit: 1Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tms-browser
+  namespace: tms-demo
+spec:
+  selector: { app: tms-browser }
+  ports:
+    - { name: novnc, port: 6080, targetPort: novnc }
+    - { name: clipboard, port: 6081, targetPort: clipboard }
+    - { name: cdp, port: 9222, targetPort: cdp }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tms-demo-api
+  namespace: tms-demo
+spec:
+  # 数据库调度器和共享浏览器均按单实例 MVP 设计，发布时禁止新旧 API 重叠。
+  strategy:
+    type: Recreate
+  replicas: 1
+  selector:
+    matchLabels: { app: tms-demo-api }
+  template:
+    metadata:
+      labels: { app: tms-demo-api }
+    spec:
+      imagePullSecrets:
+        - name: swr-pull
+      containers:
+        - name: api
+          image: swr.cn-north-9.myhuaweicloud.com/wlyd-test/tms-demo-backend:20260818-auto-mvp-v1
+          imagePullPolicy: Always
+          env:
+            - { name: DB_URL, value: "jdbc:mysql://mysql:3306/tms_demo?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai" }
+            - { name: DB_USERNAME, value: tms_demo }
+            - name: DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: tms-demo-secrets, key: mysql-password } }
+            - { name: DEMO_USERNAME, value: demo }
+            - name: DEMO_PASSWORD
+              valueFrom: { secretKeyRef: { name: tms-demo-secrets, key: demo-password } }
+            - { name: BROWSER_RUNTIME, value: shared }
+            - { name: TMS_DEMO_BROWSER_SHARED_CDP_URL, value: "http://tms-browser:9222" }
+            - { name: TMS_DEMO_BROWSER_SHARED_REMOTE_URL, value: "/browser/vnc.html?autoconnect=true&resize=scale&path=browser/websockify" }
+            - { name: TZ, value: "Asia/Shanghai" }
+          ports:
+            - { name: http, containerPort: 8080 }
+          readinessProbe:
+            httpGet: { path: /actuator/health, port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 12
+          livenessProbe:
+            httpGet: { path: /actuator/health, port: http }
+            initialDelaySeconds: 45
+            periodSeconds: 15
+            timeoutSeconds: 3
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { cpu: "1", memory: 1Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tms-demo-api
+  namespace: tms-demo
+spec:
+  selector: { app: tms-demo-api }
+  ports:
+    - { name: http, port: 8080, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tms-demo-web
+  namespace: tms-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: tms-demo-web }
+  template:
+    metadata:
+      labels: { app: tms-demo-web }
+    spec:
+      imagePullSecrets:
+        - name: swr-pull
+      containers:
+        - name: web
+          image: swr.cn-north-9.myhuaweicloud.com/wlyd-test/tms-demo-frontend:20260818-auto-mvp-v1
+          imagePullPolicy: Always
+          ports:
+            - { name: http, containerPort: 80 }
+          readinessProbe:
+            httpGet: { path: /, port: http }
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 250m, memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tms-demo-web
+  namespace: tms-demo
+spec:
+  type: NodePort
+  selector: { app: tms-demo-web }
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      nodePort: 30888
+---
+# noVNC/剪贴板只允许 Web 访问，CDP 只允许 API 访问。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tms-browser-ingress
+  namespace: tms-demo
+spec:
+  podSelector:
+    matchLabels: { app: tms-browser }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app: tms-demo-web } }
+      ports:
+        - { protocol: TCP, port: 6080 }
+        - { protocol: TCP, port: 6081 }
+    - from:
+        - podSelector: { matchLabels: { app: tms-demo-api } }
+      ports:
+        - { protocol: TCP, port: 9222 }

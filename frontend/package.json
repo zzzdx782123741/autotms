@@ -1,0 +1,25 @@
+{
+  "name": "tms-demo-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vue-tsc -b && vite build",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@vitejs/plugin-vue": "latest",
+    "vite": "latest",
+    "vue": "latest",
+    "vue-router": "latest"
+  },
+  "devDependencies": {
+    "@testing-library/vue": "latest",
+    "@types/node": "latest",
+    "jsdom": "latest",
+    "typescript": "5.9.3",
+    "vitest": "latest",
+    "vue-tsc": "3.1.4"
+  }
+}

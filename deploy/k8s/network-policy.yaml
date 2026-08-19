@@ -1,0 +1,59 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: browser-default-deny-ingress
+  namespace: tms-browser
+spec:
+  podSelector:
+    matchLabels: { app: tms-browser }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - { protocol: TCP, port: 6080 }
+    - from:
+        - podSelector:
+            matchLabels: { app: tms-demo-api }
+      ports:
+        - { protocol: TCP, port: 9222 }
+---
+# Demo 允许公网 IPv4，同时排除常见私网、环回、链路本地和组播网段。
+# 生产仍应由 egress proxy/FQDN 策略做域名级控制，并验证所用 CNI 对 ipBlock except 的实现。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: browser-egress-public-only
+  namespace: tms-browser
+spec:
+  podSelector:
+    matchLabels: { app: tms-browser }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 0.0.0.0/8
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.0.0.0/24
+              - 192.168.0.0/16
+              - 198.18.0.0/15
+              - 224.0.0.0/4
+              - 240.0.0.0/4
+      ports:
+        - { protocol: TCP, port: 80 }
+        - { protocol: TCP, port: 443 }

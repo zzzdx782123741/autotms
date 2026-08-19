@@ -1,0 +1,83 @@
+# 运维交付文件：仅更新共享浏览器 Deployment，不创建 Service、PVC 或 Secret。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tms-browser
+  namespace: tms-demo
+spec:
+  # browser-profile 是单实例共享会话，升级时不能让新旧 Pod 同时挂载和写入。
+  strategy:
+    type: Recreate
+  replicas: 1
+  selector:
+    matchLabels:
+      app: tms-browser
+  template:
+    metadata:
+      labels:
+        app: tms-browser
+    spec:
+      restartPolicy: Always
+      imagePullSecrets:
+        - name: swr-pull
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: browser
+          # 稳定标签由本地构建覆盖；Always 确保 rollout restart 后重新解析标签。
+          image: swr.cn-north-9.myhuaweicloud.com/wlyd-test/tms-browser:real-browser-mvp
+          imagePullPolicy: Always
+          env:
+            - name: START_URL
+              value: "about:blank"
+            - name: PROFILE_DIR
+              value: "/browser-profile"
+            - name: BROWSER_RUNTIME_HOME
+              value: "/tmp/browser-runtime"
+            - name: TZ
+              value: "Asia/Shanghai"
+          ports:
+            - name: novnc
+              containerPort: 6080
+            - name: clipboard
+              containerPort: 6081
+            - name: cdp
+              containerPort: 9222
+          volumeMounts:
+            - name: profile
+              mountPath: /browser-profile
+            - name: tmp
+              mountPath: /tmp
+          readinessProbe:
+            exec:
+              command:
+                - bash
+                - -c
+                - >-
+                  </dev/tcp/127.0.0.1/5900 && python3 -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:9222/json/version", timeout=2); urllib.request.urlopen("http://127.0.0.1:6081/health", timeout=2)'
+            initialDelaySeconds: 8
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 12
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 2Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: profile
+          persistentVolumeClaim:
+            claimName: browser-profile
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
